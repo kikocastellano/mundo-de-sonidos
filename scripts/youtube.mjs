@@ -196,6 +196,36 @@ if (MODE === 'resenas') {
   console.log('✓ resenas', t.toFixed(1), 's');
 }
 
+if (MODE === 'idiomas') {
+  // Short: cada animal con su sonido real y su nombre en español, inglés y portugués.
+  mkdirSync('youtube/tiktok', { recursive: true });
+  const ICON = `data:image/png;base64,${readFileSync('docs/tienda/icono-512.png').toString('base64')}`;
+  const segs = []; let t = 0; const snd = [];
+  const add = async (html, d) => { const f = `${TMP}/i-${segs.length}.png`; await png(html, f); segs.push([f, d]); t += d; };
+  const T = (txt, fs, col = '#fff') => `<div class="t" style="font-size:${fs}px;color:${col};text-align:center;margin:0 50px">${txt}</div>`;
+  const hook = `<div class="t" style="position:absolute;top:150px;left:40px;right:40px;text-align:center;font-size:84px;line-height:1.05">¿Sabe tu peque decirlo<br>en 3 idiomas? 🌍</div>`;
+  const ANI = [['vaca', '#2bd67b'], ['leon', '#ffb02e'], ['elefante', '#7cc8ff'], ['pinguino', '#7b5cff']];
+  const row = (flag, word, col) => `<div style="display:flex;align-items:center;gap:26px;width:760px;padding:16px 36px;border-radius:60px;background:${col};box-shadow:0 12px 26px rgba(0,0,0,.2)"><span style="font-size:76px">${flag}</span><b style="font-size:84px;color:#23324a">${word}</b></div>`;
+  for (const [k, [id, col]] of ANI.entries()) {
+    const a = byId[id]; const BG = `background:radial-gradient(circle at 50% 45%,${col},#23324a 150%)`;
+    const card = `<div class="card" style="position:absolute;top:420px;left:290px;width:500px;height:500px"><img src="${art64(a)}" style="width:400px;height:400px"></div>`;
+    snd.push([`public/sounds/${id}.mp3`, t + 0.1, 2.6]);
+    const rows = [['🇪🇸', a.name.es], ['🇬🇧', a.name.en], ['🇧🇷', a.name.pt]];
+    for (let n = 1; n <= 3; n++) {
+      await add(`<div class="c" style="${BG}"></div>${hook}${card}<div style="position:absolute;top:1000px;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:26px">${rows.slice(0, n).map(([f, w], j) => row(f, w, j === n - 1 ? '#fff3a8' : '#fff')).join('')}</div>
+        <div class="t" style="position:absolute;bottom:120px;left:0;right:0;text-align:center;font-size:52px;opacity:.9">${k + 1}/4</div>`, n === 3 ? 1.6 : 0.9);
+      if (n > 1) snd.push([`${TMP}/pop.wav`, t - (n === 3 ? 1.6 : 0.9), 0.3]);
+    }
+  }
+  ff0('-f', 'lavfi', '-i', 'sine=f=1200:d=0.12', '-af', 'afade=t=out:st=0.04:d=0.08,volume=0.35', `${TMP}/pop.wav`);
+  await add(`<div class="c" style="background:linear-gradient(160deg,#ffd75e,#ff9a3c)">${T('Animales y sus nombres', 84)}${T('en español, inglés y portugués 🌍', 64, '#23324a')}
+    <img src="${ICON}" style="width:300px;height:300px;border-radius:70px;margin:50px 0 20px;box-shadow:0 30px 60px rgba(0,0,0,.3)">
+    ${T('Mundo de Sonidos', 110)}${T('177 animales · sonido real · sin anuncios', 52, '#23324a')}
+    <div class="t" style="font-size:58px;margin-top:40px;background:#23324a;padding:12px 46px;border-radius:70px;text-shadow:none">Gratis en Google Play</div></div>`, 3.2);
+  video(segs, snd, 'youtube/tiktok/idiomas.mp4', true);
+  console.log('✓ idiomas', t.toFixed(1), 's');
+}
+
 if (MODE === 'quiz') {
   // Short de preguntas: 3 preguntas con 3 opciones (dibujos), cuenta atrás y respuesta con curiosidad.
   mkdirSync('youtube/shorts', { recursive: true });
