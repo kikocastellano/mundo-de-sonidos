@@ -1,116 +1,194 @@
-// Pago único «desbloquear todo» con Google Play Billing (plugin nativo @capgo/native-purchases).
-// En la web no hay compra: se muestra un aviso y, para pruebas, el interruptor «Probar premium».
-import { Capacitor } from '@capacitor/core';
-import { NativePurchases, PURCHASE_TYPE, type Transaction } from '@capgo/native-purchases';
-import { save, store } from './store';
+/// <reference types="vite/client" />
+// Pago único no consumible. Google Play es la fuente de verdad; una consulta fallida
+// jamás revoca el último derecho local. Sin servidor, no es una protección antifraude completa.
+import { Capacitor, registerPlugin } from '@capacitor/core';
+import { NativePurchases, PURCHASE_TYPE } from '@capgo/native-purchases';
+import { classifyPurchases, nextOwnership, PRODUCT_ID, type Ownership } from './entitlement';
+import { clearLegacyPurchase, store } from './store';
 
-export const PRODUCT_ID = 'desbloquear_todo';
-export const FALLBACK_PRICE = '3,99 €';
-
+export { PRODUCT_ID };
+interface Cache {
+  read(): Promise<{ known: boolean; owned: boolean }>;
+  write(options: { owned: boolean }): Promise<void>;
+}
+const cache = registerPlugin<Cache>('PremiumCache');
 const listeners = new Set<() => void>();
 export const onBillingChange = (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); };
 const emit = () => listeners.forEach((f) => f());
 
-/** Estado de la conexión con Google Play, visible en la pantalla de compra para diagnosticar. */
-export let billingStatus = 'esperando';
-let productPrice: string | null = null;
-/** Oferta con descuento activa (p. ej. Black Friday): token para comprarla y precio normal tachado. */
-let offerToken: string | undefined;
-let fullPrice: string | null = null;
-let discountPct: number | null = null;
-let started = false;
-
-/** ¿Es la app instalada desde la tienda (Android/iOS)? Ahí nunca existe el desbloqueo de pruebas. */
+export let billingStatus = '';
+let quote: { price: string; token?: string; full: string | null; pct: number | null } | null = null;
+let started = false, busy = false, pending = false, ackNeeded = false, syncFailed = false;
+let hydration: Promise<void> | undefined;
+let retry: ReturnType<typeof setTimeout> | undefined;
+let lastCheck = 0;
+const msg = (es: string, en: string, pt: string) => store.lang === 'es' ? es : store.lang === 'pt' ? pt : en;
 export const isNativeApp = () => Capacitor.isNativePlatform();
+export const isAndroid = () => Capacitor.getPlatform() === 'android';
+export const testUnlockAllowed = () => !isNativeApp() && import.meta.env.DEV;
+export const billingBusy = () => busy;
+export const canBuy = () => isAndroid() && !!quote && !busy && !pending && !store.premium;
+export const price = () => quote?.price ?? '—';
+export const offer = () => quote?.full ? { full: quote.full, pct: quote.pct } : null;
 
-/** El interruptor «Probar premium» solo existe en la versión web, nunca en la app de la tienda. */
-export const testUnlockAllowed = () => !isNativeApp();
-
-/** ¿Se puede comprar ya? (app nativa con el producto cargado) */
-export const canBuy = () => isNativeApp() && productPrice !== null;
-
-export const price = () => productPrice ?? FALLBACK_PRICE;
-/** Precio normal (tachado) y % de descuento si hay una oferta activa en Google Play. */
-export const offer = () => (fullPrice ? { full: fullPrice, pct: discountPct } : null);
-
-const errMsg = (e: unknown) => (e as { message?: string })?.message ?? String(e);
-
-/** Desbloquea si la compra es válida (en Android, purchaseState «1» = comprada). */
-function grant(list: Transaction[]) {
-  const ok = list.some((t) => t.productIdentifier === PRODUCT_ID && (t.purchaseState === undefined || t.purchaseState === '1' || t.purchaseState === 'PURCHASED'));
-  if (ok && !store.premium) { store.premium = true; store.purchased = true; save(); }
-  return ok;
+function hydrate() {
+  if (!hydration) hydration = (async () => {
+    try {
+      const saved = await cache.read();
+      if (saved.known) {
+        store.premium = saved.owned === true;
+        store.purchased = store.premium;
+        clearLegacyPurchase();
+      } else {
+        // Compatibilidad con instalaciones anteriores: mantener provisionalmente el acceso
+        // existente hasta una consulta exitosa de Play. No es una validación de la compra.
+        const legacy = store.premium === true && store.purchased === true;
+        store.premium = legacy; store.purchased = legacy;
+        // No escribir un estado negativo migrado ni eliminar la copia previa si la escritura falla.
+        if (legacy) { await cache.write({ owned: true }); clearLegacyPurchase(); }
+      }
+    } catch { /* caché indisponible: mantener estado previo y consultar Play */ }
+    emit();
+  })();
+  return hydration;
 }
 
-// En la app de la tienda el premium solo puede venir de una compra verificada por Google Play
-if (isNativeApp() && store.premium && !store.purchased) { store.premium = false; save(); }
+async function commitOwnership(result: Ownership) {
+  if (result.kind === 'unknown') throw new Error('unrecognized purchase state');
+  const owned = nextOwnership(store.premium, result);
+  store.premium = owned; store.purchased = owned;
+  pending = result.kind === 'pending';
+  ackNeeded = result.kind === 'owned' && result.purchase.isAcknowledged !== true;
+  try { await cache.write({ owned }); clearLegacyPurchase(); } catch { /* reintentar en la siguiente consulta */ }
+  // Confirmación manual: el plugin resuelve purchaseProduct antes del callback de su auto-ack.
+  if (result.kind === 'owned' && ackNeeded) {
+    try {
+      await NativePurchases.acknowledgePurchase({ purchaseToken: result.purchase.purchaseToken });
+      ackNeeded = false;
+    } catch { /* no retirar un pago completado; reintentar */ }
+  }
+  return owned;
+}
+
+async function queryOwnership() {
+  const { purchases } = await NativePurchases.getPurchases({ productType: PURCHASE_TYPE.INAPP });
+  const result = classifyPurchases(purchases);
+  await commitOwnership(result);
+  return result.kind;
+}
 
 async function loadProduct() {
+  quote = null;
   try {
-    // Google Play devuelve una entrada por cada oferta del producto: se elige la más barata (ofertas como Black Friday)
     const { products } = await NativePurchases.getProducts({ productIdentifiers: [PRODUCT_ID], productType: PURCHASE_TYPE.INAPP });
-    const list = (products ?? []).filter((p) => p.identifier === PRODUCT_ID || !p.identifier);
-    if (!list.length) throw new Error('sin producto');
-    const best = list.reduce((a, b) => (b.price < a.price ? b : a));
-    productPrice = best.priceString || FALLBACK_PRICE;
-    offerToken = best.offerToken;
-    const full = best.fullPrice ?? Math.max(...list.map((p) => p.price));
-    if (full > best.price + 0.001) {
-      fullPrice = new Intl.NumberFormat(undefined, { style: 'currency', currency: best.currencyCode }).format(full);
-      discountPct = best.discountDisplayInfo?.percentageDiscount ?? Math.round((1 - best.price / full) * 100);
-    } else { fullPrice = null; discountPct = null; }
-    billingStatus = 'listo';
-  } catch (e) {
-    productPrice = null;
-    billingStatus = `producto no disponible (${errMsg(e)})`;
-  }
+    const list = (products ?? []).filter((p) => p.identifier === PRODUCT_ID && typeof p.priceString === 'string' && p.priceString.trim() && Number.isFinite(p.price) && p.price >= 0);
+    if (!list.length) return;
+    const best = list.reduce((a, b) => b.price < a.price ? b : a);
+    let full: string | null = null, pct: number | null = null;
+    // Usar solo precio normal de esta oferta, no el máximo de otras opciones.
+    if (typeof best.fullPrice === 'number' && best.fullPrice > best.price + 0.001 && best.currencyCode) {
+      full = new Intl.NumberFormat(undefined, { style: 'currency', currency: best.currencyCode }).format(best.fullPrice);
+      pct = best.discountDisplayInfo?.percentageDiscount ?? Math.round((1 - best.price / best.fullPrice) * 100);
+    }
+    quote = { price: best.priceString, token: best.offerToken, full, pct };
+  } catch { /* sin precio inventado */ }
 }
 
-export async function initBilling() {
-  if (!isNativeApp() || started) return;
-  started = true;
-  billingStatus = 'conectando'; emit();
+const purchasedStatus = () => ackNeeded
+  ? msg('Compra recibida; confirmación en curso', 'Purchase received; confirmation in progress', 'Compra recebida; confirmação em curso')
+  : msg('Compra confirmada', 'Purchase confirmed', 'Compra confirmada');
+const pendingStatus = () => msg('Pago pendiente de confirmación de Google Play', 'Payment pending Google Play confirmation', 'Pagamento a aguardar confirmação do Google Play');
+const offlineStatus = () => msg('No se pudo consultar Google Play. Inténtalo de nuevo.', 'Could not reach Google Play. Try again.', 'Não foi possível consultar o Google Play. Tente novamente.');
+function finish() {
+  busy = false; emit();
+  clearTimeout(retry);
+  if (pending || ackNeeded || syncFailed || !quote) retry = setTimeout(() => {
+    if (!document.hidden) void refreshBilling(true);
+  }, 30000);
+}
+
+export async function refreshBilling(force = false) {
+  if (!isAndroid() || busy || (!force && Date.now() - lastCheck < 1500)) return;
+  busy = true; lastCheck = Date.now(); emit();
   try {
-    const { isBillingSupported } = await NativePurchases.isBillingSupported();
-    if (!isBillingSupported) { billingStatus = 'Google Play Billing no disponible en este móvil'; emit(); return; }
-  } catch (e) { billingStatus = `error: ${errMsg(e)}`; emit(); return; }
-  await loadProduct();
-  // ¿Ya lo había comprado? (reinstalación, otro móvil con la misma cuenta)
-  try { const { purchases } = await NativePurchases.getPurchases({ productType: PURCHASE_TYPE.INAPP }); grant(purchases); } catch { /* sin conexión */ }
-  emit();
-  // Si Google aún no había enviado el producto, se vuelve a intentar al rato
-  if (!productPrice) setTimeout(() => { void loadProduct().then(emit); }, 15000);
+    await hydrate();
+    const kind = await queryOwnership();
+    syncFailed = false;
+    await loadProduct();
+    billingStatus = kind === 'owned' ? purchasedStatus() : kind === 'pending' ? pendingStatus() :
+      quote ? msg('Listo', 'Ready', 'Pronto') : offlineStatus();
+  } catch {
+    syncFailed = true;
+    // Conservamos estado previo; el catálogo es independiente de la posesión.
+    billingStatus = offlineStatus();
+    await loadProduct();
+  } finally { finish(); }
+}
+
+export function initBilling() {
+  if (!isAndroid() || started) return;
+  started = true;
+  // Deshabilitar confirmación automática también en la recuperación de compras.
+  void refreshBilling(true);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshBilling(true); });
+  window.addEventListener('focus', () => void refreshBilling());
+  window.addEventListener('online', () => void refreshBilling(true));
+  setInterval(() => { if (!document.hidden) void refreshBilling(true); }, 120000);
 }
 
 export async function buy(): Promise<boolean> {
-  if (!productPrice) { await loadProduct(); emit(); if (!productPrice) return false; }
+  if (!canBuy()) return false;
+  const shown = quote!;
+  busy = true; emit();
   try {
-    const t = await NativePurchases.purchaseProduct({ productIdentifier: PRODUCT_ID, productType: PURCHASE_TYPE.INAPP, quantity: 1, ...(offerToken ? { offerToken } : {}) });
-    if (grant([t])) billingStatus = 'comprado';
-    else billingStatus = 'compra pendiente: se desbloqueará cuando Google la confirme';
+    await hydrate();
+    // Una compra ya existente o pendiente no debe iniciar otro pago.
+    const kind = await queryOwnership();
+    syncFailed = false;
+    if (kind === 'owned' || kind === 'pending') {
+      billingStatus = kind === 'owned' ? purchasedStatus() : pendingStatus();
+      return kind === 'owned';
+    }
+    await loadProduct();
+    if (!quote || quote.price !== shown.price || quote.token !== shown.token) {
+      billingStatus = msg('El precio o la oferta ha cambiado. Revisa y vuelve a pulsar.', 'Price or offer changed. Review and tap again.', 'O preço ou a oferta mudou. Reveja e toque novamente.');
+      return false;
+    }
+    const tx = await NativePurchases.purchaseProduct({
+      productIdentifier: PRODUCT_ID, productType: PURCHASE_TYPE.INAPP,
+      quantity: 1, isConsumable: false, autoAcknowledgePurchases: false,
+      ...(quote.token ? { offerToken: quote.token } : {}),
+    });
+    const result = classifyPurchases([tx]);
+    if (result.kind === 'owned') { await commitOwnership(result); billingStatus = purchasedStatus(); return true; }
+    if (result.kind === 'pending') { pending = true; billingStatus = pendingStatus(); return false; }
+    billingStatus = offlineStatus();
+    return false;
   } catch (e) {
-    const m = errMsg(e);
-    billingStatus = /cancel/i.test(m) ? 'compra cancelada' : `error al comprar: ${m}`;
-  }
-  emit();
-  return true;
+    const error = e as { message?: string; code?: string };
+    const detail = `${error?.code ?? ''} ${error?.message ?? ''}`;
+    if (/pending/i.test(detail)) { pending = true; billingStatus = pendingStatus(); return false; }
+    else if (/cancel/i.test(detail)) billingStatus = msg('Compra cancelada', 'Purchase cancelled', 'Compra cancelada');
+    else billingStatus = offlineStatus();
+    // ITEM_ALREADY_OWNED, interrupciones y confirmaciones tardías se resuelven desde Play.
+    try {
+      const kind = await queryOwnership();
+      if (kind === 'owned') { billingStatus = purchasedStatus(); return true; }
+      if (kind === 'pending') billingStatus = pendingStatus();
+    } catch { syncFailed = true; /* no borrar el estado previo ante fallo de Play */ }
+    return false;
+  } finally { finish(); }
 }
 
 export async function restore() {
+  if (!isAndroid() || busy) return;
+  busy = true; emit();
   try {
-    await NativePurchases.restorePurchases();
-    const { purchases } = await NativePurchases.getPurchases({ productType: PURCHASE_TYPE.INAPP });
-    billingStatus = grant(purchases) ? 'compra restaurada' : 'no hay compras que restaurar';
-  } catch (e) { billingStatus = `error al restaurar: ${errMsg(e)}`; }
-  emit();
-}
-
-// Código de acceso para los revisores de Google Play (no pueden pagar). Solo se guarda su huella SHA-256.
-const REVIEW_HASH = '168f28c280d074d9a173f77edf938c61b2aa9ca6d0e15e01dd74f59c08474442';
-export async function redeemCode(code: string) {
-  const data = new TextEncoder().encode(code.trim().toUpperCase());
-  const hex = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  if (hex !== REVIEW_HASH) return false;
-  store.premium = true; store.purchased = true; save(); emit();
-  return true;
+    await hydrate();
+    const kind = await queryOwnership();
+    syncFailed = false;
+    billingStatus = kind === 'owned' ? purchasedStatus() : kind === 'pending' ? pendingStatus() :
+      msg('No hay compras que restaurar con esta cuenta', 'No purchases to restore with this account', 'Não há compras para restaurar nesta conta');
+  } catch { syncFailed = true; billingStatus = offlineStatus(); }
+  finally { finish(); }
 }
