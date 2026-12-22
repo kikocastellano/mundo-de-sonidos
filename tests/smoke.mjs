@@ -67,6 +67,15 @@ for (const t of targets) {
   check(await page.locator('.choice.right').count() === 1, 'se puede acertar sin castigos');
   await shot('8-acierto');
   await page.goto(BASE + '#/padres'); await shot('9-puerta');
+  await page.goto(BASE + '#/premium');
+  check(await page.isVisible('.gate-answer'), 'Premium directo exige puerta parental');
+  check(!(await page.isVisible('.paywall')), 'no hay precio antes de la puerta');
+  const equation = await page.locator('.gate-q').textContent();
+  const values = equation.match(/\d+/g).map(Number);
+  await page.locator('.gate-answer input').fill(String(values[0] + values[1]));
+  await page.locator('.gate-answer button').click();
+  check(await page.isVisible('.paywall'), 'adulto puede ver Premium');
+  check(!(await page.isVisible('.premium-test')), 'sin desbloqueo de prueba en build de producción');
   await page.goto(BASE + '#/region/polos'); await shot('10-polos');
   await page.goto(BASE + '#/region/oceano'); await shot('11-oceano');
   await page.goto(BASE + '#/region/africa'); await shot('12-africa');

@@ -63,7 +63,7 @@ const T = {
   stickers: { es: 'pegatinas', en: 'stickers', pt: 'figurinhas' },
   expert: { es: '¡Experto en', en: 'Expert in', pt: 'Especialista em' },
   lockedTitle: { es: '¡Este animal está escondido!', en: 'This animal is hiding!', pt: 'Este animal está escondido!' },
-  lockedBody: { es: 'Pide a un adulto que desbloquee todos los animales del mundo.', en: 'Ask a grown-up to unlock every animal in the world.', pt: 'Peça a um adulto para desbloquear todos os animais do mundo.' },
+  lockedBody: { es: 'Pide ayuda a un adulto o sigue explorando.', en: 'Ask a grown-up for help or keep exploring.', pt: 'Peça ajuda a um adulto ou continue explorando.' },
   askAdult: { es: 'Avisar a un adulto', en: 'Tell a grown-up', pt: 'Avisar um adulto' },
   later: { es: 'Ahora no', en: 'Not now', pt: 'Agora não' },
   moreWaiting: { es: 'animales más te esperan en el álbum', en: 'more animals are waiting in the album', pt: 'animais esperam por você no álbum' },
@@ -84,7 +84,7 @@ const T = {
   trialOn: { es: 'Prueba gratis activa: quedan', en: 'Free trial active:', pt: 'Teste grátis ativo: faltam' },
   trialHours: { es: 'horas', en: 'hours left', pt: 'horas' },
   trialEndTitle: { es: '¡Se acabó la prueba gratis!', en: 'Your free trial has ended!', pt: 'O teste grátis acabou!' },
-  trialEndBody: { es: 'Esperamos que os hayan gustado los animales, el modo calma y el modo profe. Podéis tenerlo todo para siempre con un pago único.', en: 'We hope you enjoyed the animals, calm mode and teacher mode. You can keep everything forever with a one-time payment.', pt: 'Esperamos que vocês tenham gostado dos animais, do modo calma e do modo professor. Vocês podem ter tudo para sempre com um pagamento único.' },
+  trialEndBody: { es: 'Puedes seguir disfrutando de los animales gratuitos. Si necesitas ayuda, llama a un adulto.', en: 'You can keep enjoying the free animals. If you need help, ask a grown-up.', pt: 'Você pode continuar explorando os animais gratuitos. Se precisar de ajuda, chame um adulto.' },
   calm: { es: 'Modo calma', en: 'Calm mode', pt: 'Modo calma' },
   locked: { es: 'Contenido premium', en: 'Premium content', pt: 'Conteúdo premium' },
 } satisfies Record<string, Record<Lang, string>>;

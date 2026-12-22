@@ -2,7 +2,7 @@
 import { playAnimal, preload, sayName, sfx } from '../audio';
 import { ANIMALS, REGIONS, otherLang, type Animal, type RegionId } from '../data';
 import { t } from '../i18n';
-import { addStar, discover, hasPremium, isLocked, logAct, save, store } from '../store';
+import { addStar, discover, isLocked, logAct, save, store } from '../store';
 import { art, $, backBtn, confetti, esc, icon, soundRings } from '../ui';
 
 const shuffle = <T,>(arr: T[]) => { const a = arr.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -44,10 +44,11 @@ export function game(root: HTMLElement, where: RegionId | 'todo', words = false)
     </section>`;
   const choices = $('.choices', root), prompt = $('.prompt', root), listenBtn = $('.listen-btn', root);
 
-  const play = () => { if (words) { sayName(target.name[O], O); soundRings(listenBtn, 1.2); } else soundRings(listenBtn, playAnimal(target)); };
+  const play = () => { if (!root.isConnected || isLocked(target)) return; if (words) { sayName(target.name[O], O); soundRings(listenBtn, 1.2); } else soundRings(listenBtn, playAnimal(target)); };
   listenBtn.addEventListener('click', play);
 
   function next() {
+    if (round > 0 && !root.isConnected) return;
     busy = false; mistakes = 0; round++;
     const n = streak >= 5 ? 4 : 3;
     const cands = pool.filter((a) => a.id !== last);
@@ -64,18 +65,17 @@ export function game(root: HTMLElement, where: RegionId | 'todo', words = false)
   }
 
   function pick(b: HTMLElement) {
-    if (busy) return;
+    if (!root.isConnected || isLocked(target) || busy) return;
     if (b.dataset.id === target.id) {
       busy = true;
       b.classList.add('right');
       choices.querySelectorAll('.choice:not(.right)').forEach((o) => o.classList.add('fade'));
       prompt.innerHTML = words ? `${t('great')} <b>${esc(target.name[O])}</b> = ${esc(target.name[L])}` : `${t('great')} <b>${esc(target.name[L])}</b>`;
       sfx('win'); confetti();
-      setTimeout(() => (words ? sayName(O === 'en' ? `It's ${/^[aeiou]/i.test(target.name.en) ? 'an' : 'a'} ${target.name.en.toLowerCase()}!` : target.name.es, O) : sayName(target.name[L])), 500);
+      setTimeout(() => root.isConnected && !isLocked(target) && (words ? sayName(O === 'en' ? `It's ${/^[aeiou]/i.test(target.name.en) ? 'an' : 'a'} ${target.name.en.toLowerCase()}!` : target.name.es, O) : sayName(target.name[L])), 500);
       if (mistakes === 0) streak++;
-      addStar(where); logAct('right', target.id); setTimeout(() => discover(target.id), 1200);
+      addStar(where); logAct('right', target.id); setTimeout(() => { if (root.isConnected && !isLocked(target)) discover(target.id); }, 1200);
       store.rounds = (store.rounds || 0) + 1; save();
-      if (!hasPremium() && store.rounds % 8 === 0) setTimeout(() => upsell(root), 2400);
       const sc = $('.sc', root); sc.textContent = String(store.stars[where]); sc.parentElement!.classList.add('pop');
       setTimeout(() => sc.parentElement!.classList.remove('pop'), 600);
       setTimeout(next, 2300);
@@ -88,16 +88,4 @@ export function game(root: HTMLElement, where: RegionId | 'todo', words = false)
     }
   }
   next();
-}
-
-/** Cada 8 aciertos, un aviso suave (no bloquea) de que hay más animales en el álbum completo. */
-function upsell(root: HTMLElement) {
-  if (root.querySelector('.upsell')) return;
-  const n = ANIMALS.filter((a) => isLocked(a)).length;
-  const el = document.createElement('div');
-  el.className = 'upsell';
-  el.innerHTML = `<span>🦁🐼🦒</span><p><b>+${n}</b> ${t('moreWaiting')}</p><button class="pill" data-go="/premium">⭐ ${t('unlockAll')}</button><button class="up-x" aria-label="${t('close')}">✕</button>`;
-  root.querySelector('.screen')?.appendChild(el);
-  el.querySelector('.up-x')!.addEventListener('click', () => el.remove());
-  setTimeout(() => el.remove(), 9000);
 }

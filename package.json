@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
+    "test:billing": "node --experimental-strip-types --test tests/entitlement.mjs tests/billing.mjs",
     "test:e2e": "node tests/smoke.mjs",
     "assets": "node scripts/app-assets.mjs && npx @capacitor/assets@3 generate --android --iconBackgroundColor \"#6fc0ff\" --splashBackgroundColor \"#d9f1ff\"",
     "store:shots": "npm run build && node scripts/store-shots.mjs && node scripts/store-marketing.mjs",

@@ -12,10 +12,10 @@ import { favorites } from './screens/favorites';
 import { game, gamePicker } from './screens/game';
 import { home } from './screens/home';
 import { map } from './screens/map';
-import { parents, premiumScreen } from './screens/parents';
+import { lockParents, parents, premiumScreen } from './screens/parents';
 import { region } from './screens/region';
-import { initBilling } from './billing';
-import { store } from './store';
+import { initBilling, onBillingChange } from './billing';
+import { store, hasPremium } from './store';
 import { checkTrialEnd, installGlobalHandlers } from './ui';
 
 const app = document.getElementById('app')!;
@@ -32,6 +32,7 @@ function route() {
   cleanup = undefined;
   const [path, query = ''] = location.hash.replace(/^#/, '').split('?');
   const params = new URLSearchParams(query);
+  if (!/^\/?(?:padres|premium)(?:\/|$)/.test(path)) lockParents();
   const parts = path.split('/').filter(Boolean);
   let scene: RegionId | 'noche' | null = null;
   const view = document.createElement('div');
@@ -64,9 +65,21 @@ function route() {
   view.querySelector<HTMLElement>('h1, h2')?.setAttribute('tabindex', '-1');
 }
 
-void initBilling();
+let lastAccess = hasPremium(), lastPaid = store.premium;
+function updateAccess() {
+  const access = hasPremium(), paid = store.premium;
+  if (lastAccess === access && lastPaid === paid) return;
+  lastAccess = access; lastPaid = paid;
+  // El panel de adultos escucha sus propios cambios sin perder el contexto.
+  if (!/^#\/?(?:padres|premium)(?:[/?]|$)/.test(location.hash)) route();
+}
+onBillingChange(updateAccess);
+initBilling();
 window.addEventListener('hashchange', route);
-setTimeout(checkTrialEnd, 1500);
+function checkAccess() { updateAccess(); checkTrialEnd(); }
+setTimeout(checkAccess, 1500);
+setInterval(() => { if (!document.hidden) checkAccess(); }, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkAccess(); });
 route();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
