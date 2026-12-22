@@ -3,13 +3,15 @@ name: Android
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      KEYSTORE_B64: ${{ github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,6 +25,8 @@ jobs:
       # El SDK de Android ya viene instalado en las máquinas de GitHub (ANDROID_HOME).
       - run: echo "SDK en $ANDROID_HOME" && ls "$ANDROID_HOME/platforms"
       - run: npm ci
+      - run: npm run test:billing
+      - run: npm run test:licenses
       - run: npm run build
       - run: npx cap sync android
       - name: APK de prueba (para instalar en el móvil)
@@ -34,7 +38,7 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
       # Paquete firmado para Google Play: solo si se han configurado los secretos de firma.
       - name: Paquete para Google Play (.aab firmado)
-        if: ${{ env.KEYSTORE_B64 != '' }}
+        if: ${{ github.event_name != 'pull_request' && env.KEYSTORE_B64 != '' }}
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
