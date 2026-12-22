@@ -1,20 +1,20 @@
-// Puerta para padres (mantener pulsado el número dicho en palabras) y zona de padres.
+// Puerta para padres y zona de padres.
 import { availableVoices, sayName, sfx } from '../audio';
-import { billingStatus, buy, offer, redeemCode, canBuy, isNativeApp, onBillingChange, price, restore, testUnlockAllowed } from '../billing';
+import { billingStatus, billingBusy, buy, offer, canBuy, isAndroid, onBillingChange, price, refreshBilling, restore, testUnlockAllowed } from '../billing';
 import { ANIMALS, type Lang } from '../data';
 import { t, tr } from '../i18n';
 import { save, startTrial, store, trialActive, trialAvailable, weekSummary } from '../store';
 import { $, art, backBtn, esc, go, icon } from '../ui';
 
 let unlockedUntil = 0;
+export function lockParents() { unlockedUntil = 0; }
 let offBilling: (() => void) | null = null;
 
 export function parents(root: HTMLElement, next: string | null) {
-  if (next === 'premium') return premiumScreen(root);
-  if (Date.now() < unlockedUntil) return parentArea(root, next);
+  const show = () => next === 'premium' ? renderPremiumScreen(root) : parentArea(root, next);
+  if (Date.now() < unlockedUntil) { show(); queueMicrotask(() => void refreshBilling(true)); return; }
   // Pregunta rápida para adultos: una suma que un niño pequeño no sabe hacer
-  const a = 3 + Math.floor(Math.random() * 6), b = 4 + Math.floor(Math.random() * 6), ok = a + b;
-  const opts = [ok, ok + 1, ok - 2, ok + 3].sort(() => Math.random() - 0.5);
+  const a = 25 + Math.floor(Math.random() * 40), b = 17 + Math.floor(Math.random() * 40), ok = a + b;
   root.innerHTML = `
     <section class="screen parents gate">
       <header class="topbar">${backBtn('/')}<h2>${t('parents')}</h2><span class="spacer"></span></header>
@@ -22,13 +22,16 @@ export function parents(root: HTMLElement, next: string | null) {
         <div class="gate-lock">${icon.lock}</div>
         <p class="hint">${t('gateHint')}</p>
         <p class="gate-q">${a} + ${b} = ?</p>
-        <div class="gate-nums">${opts.map((n) => `<button class="gate-num" data-n="${n}"><b>${n}</b></button>`).join('')}</div>
+        <form class="gate-answer"><input class="kid-name" type="text" inputmode="numeric" pattern="[0-9]+" maxlength="3" required aria-label="${tr('Resultado', 'Answer', 'Resultado')}" autocomplete="off" /><button class="pill" type="submit">${tr('Continuar', 'Continue', 'Continuar')}</button></form>
       </div>
     </section>`;
-  root.querySelectorAll<HTMLElement>('.gate-num').forEach((btn) => btn.addEventListener('click', () => {
-    if (Number(btn.dataset.n) === ok) { unlockedUntil = Date.now() + 10 * 60_000; sfx('win'); parentArea(root, next); }
-    else { sfx('oops'); go('/'); }
-  }));
+  root.querySelector('.gate-answer')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const answer = root.querySelector<HTMLInputElement>('.gate-answer input')?.value ?? '';
+    if (answer.trim() && Number(answer) === ok) {
+      unlockedUntil = Date.now() + 10 * 60_000; sfx('win'); show(); void refreshBilling(true);
+    } else { sfx('oops'); go('/'); }
+  });
 }
 
 function parentArea(root: HTMLElement, next: string | null) {
@@ -42,7 +45,6 @@ function parentArea(root: HTMLElement, next: string | null) {
         <div class="row"><span>${t('language')}</span>
           <div class="seg">${(['es', 'en', 'pt'] as const).map((l) => `<button data-lang="${l}" class="${store.lang === l ? 'on' : ''}">${{ es: 'Español', en: 'English', pt: 'Português' }[l]}</button>`).join('')}</div></div>
         <div class="row"><span>${t('kidName')}</span><input class="kid-name" maxlength="20" value="${esc(store.kid)}" autocomplete="off" /></div>
-        ${store.premium ? '' : `<div class="row"><span>${tr('Código de acceso', 'Access code', 'Código de acesso')}</span><span class="code-row"><input class="code-input" maxlength="20" autocomplete="off" autocapitalize="characters" /><button class="pill code-btn">OK</button></span></div>`}
         <div class="row"><span>${t('voice')}</span>
           <select class="voice-select" aria-label="${t('voice')}">${availableVoices().map((v, i) => `<option value="${v.name}" ${(store.voice[store.lang] ? store.voice[store.lang] === v.name : i === 0) ? 'selected' : ''}>${v.name.replace(/^(Microsoft|Google|Apple)\s*/i, '').replace(/\s*-\s*.*$/, '')} (${v.lang})</option>`).join('') || '<option>—</option>'}</select></div>
         <div class="row"><span>${t('sound')}</span>
@@ -57,10 +59,6 @@ function parentArea(root: HTMLElement, next: string | null) {
     store.lang = b.dataset.lang as Lang; save(); document.documentElement.lang = store.lang; parentArea(root, next);
   }));
   bindPaywall(root, () => parentArea(root, next));
-  root.querySelector('.code-btn')?.addEventListener('click', async () => {
-    const inp = root.querySelector<HTMLInputElement>('.code-input')!;
-    if (await redeemCode(inp.value)) { sfx('win'); parentArea(root, next); } else { sfx('oops'); inp.value = ''; inp.placeholder = '✕'; }
-  });
   root.querySelector<HTMLInputElement>('.kid-name')?.addEventListener('change', (e) => { store.kid = (e.target as HTMLInputElement).value.trim(); save(); parentArea(root, next); });
   root.querySelector('.rate-btn')?.addEventListener('click', () => { store.rated = Date.now(); save(); window.open('https://play.google.com/store/apps/details?id=com.kikocastellano.mundodesonidos', '_blank'); });
   root.querySelector<HTMLSelectElement>('.voice-select')?.addEventListener('change', (e) => {
@@ -128,45 +126,56 @@ function paywallPanel(next: string | null) {
           ['🚫', 'No ads and no personal data. <b>Ever.</b>'],
         ];
         return store.premium ? `
-      <div class="panel premium owned-panel"><div class="premium-emojis">🎉🦁🐘🐨🦜🐧</div><h3>${t('owned')}</h3><p class="muted small">${t('family')}</p></div>` : `
+      <div class="panel premium owned-panel"><div class="premium-emojis">🎉🦁🐘🐨🦜🐧</div><h3>${t('owned')}</h3><p class="muted small">${t('family')}</p>${isAndroid() ? `<button class="link-btn restore" ${billingBusy() ? 'disabled' : ''}>${t('restore')}</button><p class="billing-status">Google Play: ${esc(billingStatus)}</p>` : ''}</div>` : `
       <div class="panel premium paywall ${next === 'premium' ? 'highlight' : ''}">
         <button class="btn-round close" data-go="/" aria-label="${t('close')}">${icon.close}</button>
         <div class="marquee">${row(few.slice(0, half), 'l')}${row(few.slice(half), 'r')}</div>
         <h3>${t('premiumTitle')}</h3>
         <ul class="perks">${perks.map(([e, txt], k) => `<li style="--i:${k}"><span>${e}</span><p>${txt}</p></li>`).join('')}</ul>
-        <div class="price-box">${offer() ? `<span class="deal">🔥 -${offer()!.pct}% · <s>${offer()!.full}</s></span>` : ''}<b>${price()}</b><span>${tr('pago único · para siempre', 'one-time · forever', 'pagamento único · para sempre')}</span><small>${tr('Menos que un café ☕ y sin suscripciones', 'Less than a coffee ☕ and no subscriptions', 'Menos que um café ☕ e sem assinatura')}</small></div>
+        <div class="price-box">${offer() ? `<span class="deal">🔥 -${offer()!.pct}% · <s>${esc(offer()!.full)}</s></span>` : ''}<b>${esc(price())}</b><span>${tr('pago único · para siempre', 'one-time · forever', 'pagamento único · para sempre')}</span><small>${tr('Menos que un café ☕ y sin suscripciones', 'Less than a coffee ☕ and no subscriptions', 'Menos que um café ☕ e sem assinatura')}</small></div>
         ${trialActive() ? `<p class="trial-on">🎁 ${t('trialOn')} <b>${Math.max(1, Math.ceil((store.trialUntil - Date.now()) / 3600000))}</b> ${t('trialHours')}</p>` : ''}
-        <button class="buy-btn" ${canBuy() ? '' : 'disabled'}>${t('buy')} <b>${price()}</b></button>
+        <button class="buy-btn" ${canBuy() ? '' : 'disabled'}>${t('buy')} <b>${esc(price())}</b></button>
         ${trialAvailable() ? `<button class="trial-btn">🎁 ${t('trialBtn')}</button><p class="muted small">${t('trialNote')}</p>` : ''}
         <p class="one-time">${t('oneTime')}</p>
-        ${canBuy() ? `<button class="link-btn restore">${t('restore')}</button>` : `<p class="muted">${isNativeApp() ? t('storeDown') : t('webOnly')}</p>`}
+        ${isAndroid() ? `<button class="link-btn restore" ${billingBusy() ? 'disabled' : ''}>${t('restore')}</button>` : `<p class="muted">${t('webOnly')}</p>`}
         <p class="muted small">${t('family')}</p>
-        ${isNativeApp() ? `<p class="billing-status">Google Play: ${esc(billingStatus)}</p>` : ''}
+        ${isAndroid() ? `<p class="billing-status">Google Play: ${esc(billingStatus)}</p>` : ''}
       </div>`;
 }
 
 function bindPaywall(root: HTMLElement, rerender: () => void) {
-  root.querySelector('.buy-btn:not(.rate-btn)')?.addEventListener('click', (e) => { const b = e.currentTarget as HTMLButtonElement; b.disabled = true; void buy().finally(() => { b.disabled = !canBuy(); }); });
-  root.querySelector('.restore')?.addEventListener('click', () => void restore());
-  root.querySelector('.trial-btn')?.addEventListener('click', () => { if (startTrial()) { sfx('win'); go('/'); } });
-  root.querySelector('.premium-test')?.addEventListener('click', () => { store.premium = !store.premium; save(); rerender(); });
+  function adultAction(action: () => void) {
+    if (Date.now() >= unlockedUntil) { lockParents(); parents(root, location.hash.startsWith('#/premium') ? 'premium' : null); return; }
+    action();
+  }
+  root.querySelector('.buy-btn:not(.rate-btn)')?.addEventListener('click', () => adultAction(() => void buy()));
+  root.querySelector('.restore')?.addEventListener('click', () => adultAction(() => void restore()));
+  root.querySelector('.trial-btn')?.addEventListener('click', () => adultAction(() => { if (startTrial()) { sfx('win'); go('/'); } }));
+  root.querySelector('.premium-test')?.addEventListener('click', () => adultAction(() => { if (testUnlockAllowed()) { store.premium = !store.premium; save(); rerender(); } }));
   offBilling?.();
   const wasPremium = store.premium;
-  // Solo se redibuja entera si cambia el estado de compra; si no, se actualizan los textos en su sitio
-  // (así no salta el scroll ni se reinician las animaciones cada vez que Google Play responde).
   offBilling = onBillingChange(() => {
     if (!document.body.contains(root)) { offBilling?.(); offBilling = null; return; }
-    if (store.premium !== wasPremium) { offBilling?.(); offBilling = null; rerender(); return; }
+    if (store.premium !== wasPremium) {
+      offBilling?.(); offBilling = null;
+      if (Date.now() < unlockedUntil) rerender(); else parents(root, location.hash.startsWith('#/premium') ? 'premium' : null);
+      return;
+    }
     const st = root.querySelector('.billing-status'); if (st) st.textContent = `Google Play: ${billingStatus}`;
-    root.querySelectorAll('.price-box b, .buy-btn:not(.rate-btn) b').forEach((b) => { b.textContent = price(); });
+    root.querySelectorAll('.price-box > b, .buy-btn:not(.rate-btn) b').forEach((b) => { b.textContent = price(); });
     const box = root.querySelector('.price-box'); const o = offer();
-    if (box && o && !box.querySelector('.deal')) box.insertAdjacentHTML('afterbegin', `<span class="deal">🔥 -${o.pct}% · <s>${o.full}</s></span>`);
+    if (box) {
+      box.querySelector('.deal')?.remove();
+      if (o) box.insertAdjacentHTML('afterbegin', `<span class="deal">🔥 -${o.pct}% · <s>${esc(o.full)}</s></span>`);
+    }
     const btn = root.querySelector<HTMLButtonElement>('.buy-btn:not(.rate-btn)'); if (btn) btn.disabled = !canBuy();
+    const restoreBtn = root.querySelector<HTMLButtonElement>('.restore'); if (restoreBtn) restoreBtn.disabled = billingBusy();
   });
 }
 
-/** Pantalla de compra directa: sin puerta (Google Play ya pide la contraseña o huella del adulto al pagar). */
-export function premiumScreen(root: HTMLElement) {
+/** Todos los enlaces, incluido un enlace directo, pasan por la puerta parental. */
+export function premiumScreen(root: HTMLElement) { parents(root, 'premium'); }
+function renderPremiumScreen(root: HTMLElement) {
   root.innerHTML = `
     <section class="screen parents">
       <header class="topbar">${backBtn('/')}<h2>⭐ Premium</h2><span class="spacer"></span></header>
@@ -174,5 +183,5 @@ export function premiumScreen(root: HTMLElement) {
       ${!testUnlockAllowed() ? '' : `<div class="panel settings"><div class="row"><span>${tr('Probar premium (solo pruebas, sin pago)', 'Try premium (testing only, no payment)', 'Testar premium (só testes, sem pagamento)')}</span>
         <button class="toggle premium-test ${store.premium ? 'on' : ''}" aria-pressed="${store.premium}">${icon.star}</button></div></div>`}
     </section>`;
-  bindPaywall(root, () => premiumScreen(root));
+  bindPaywall(root, () => renderPremiumScreen(root));
 }
